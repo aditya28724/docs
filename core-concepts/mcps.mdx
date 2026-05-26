@@ -1,0 +1,204 @@
+
+
+# **Model Context Protocol (MCP)**
+
+1. # **What is MCP?**
+
+MCP (Model Context Protocol) is an open-source standard that gives AI applications a universal way to connect with external systems — databases, APIs, file systems, and services like Gmail or GitHub.
+
+Before MCP, every AI-to-service integration was custom-built. Want your AI to read emails? Write a Gmail integration. Manage tasks? Write a separate Asana integration. Each with its own format and conventions. MCP replaces all of that with one standard protocol — build once, connect everywhere.
+
+Think of it like USB-C for AI. One standardized connector instead of dozens of proprietary ones.
+
+2. # **Why MCP Matters**
+
+| Who | Benefit |
+| :---- | :---- |
+| Developers | Build one MCP server, it works with any MCP-compatible AI client. No custom glue code per service. |
+| AI Applications | Instant access to a growing ecosystem of connectors — Gmail, GitHub, Notion, databases — without bespoke plugins. |
+| End Users | More capable AI assistants that can access your data and take real actions across multiple services. |
+
+3. **Architecture**
+
+MCP uses a client-server model with three participants:
+
+| Participant | Role | Example |
+| :---- | :---- | :---- |
+| MCP Host | The AI application that manages client connections | Claude Desktop, VS Code, custom agent |
+| MCP Client | A component inside the host, maintains one connection to one server | The part of Claude talking to Gmail |
+| MCP Server | Exposes tools, data, or prompts to clients | Gmail server, filesystem server, GitHub server |
+
+The host creates one client per server. If Claude Desktop connects to Gmail, GitHub, and a local filesystem, it runs three independent clients internally.
+
+**Two layers**
+
+| Layer | Handles | Think of it as... |
+| :---- | :---- | :---- |
+| Data Layer (inner) | JSON-RPC message format, lifecycle, tool calls, notifications | WHAT gets communicated |
+| Transport Layer (outer) | Connection channels, message framing, authentication | HOW messages travel |
+
+4. # **Types of MCP Servers**
+
+**By deployment**
+
+|  | Local Servers | Remote Servers |
+| :---- | :---- | :---- |
+| Runs on | Same machine as the AI app | Cloud, SaaS platform, or another machine |
+| Transport | Stdio (stdin/stdout pipes) | HTTP (POST \+ Server-Sent Events) |
+| Auth needed? | No — OS handles security | Yes — OAuth 2.1, API keys, or tokens |
+| Connections | One client at a time | Many clients simultaneously |
+| Speed | Microsecond latency, zero overhead | Normal network latency |
+| Examples | Filesystem, shell, local DB | Gmail, GitHub, Slack, Sentry |
+
+**By functionality**
+
+| Category | Purpose | Examples |
+| :---- | :---- | :---- |
+| Data & Files | Read/write access to files and storage | Filesystem, Google Drive, S3 |
+| Databases | Query, inspect schemas, run operations | PostgreSQL, MongoDB, BigQuery |
+| Communication | Messaging, email, team collaboration | Gmail, Slack, Teams, Discord |
+| Developer Tools | Code repos, CI/CD, issue tracking, monitoring | GitHub, Sentry, Linear, Jira |
+| Productivity | Tasks, calendar, notes, project management | Notion, Asana, Google Calendar |
+| Search & Knowledge | Web search, docs, knowledge retrieval | Brave Search, documentation servers |
+| Specialized | Domain-specific tools | Blender (3D), Figma (design), Stripe (payments) |
+
+**By auth requirement**
+
+| Type | Description | Examples |
+| :---- | :---- | :---- |
+| Open / Public | No auth. Read-only public data. | Documentation servers, public APIs |
+| Authenticated | Requires OAuth/API keys. Accesses user data. | Gmail, GitHub, Notion, Slack |
+| Environment-based | Credentials from env vars. Local stdio only. | Local DB with password, local API tools |
+
+5. # **Server Primitives**
+
+MCP servers expose three building blocks:
+
+| Primitive | What it does | Controlled by | Examples |
+| :---- | :---- | :---- | :---- |
+| Tools | Functions the AI can call to take action | AI model (automatic) | Search flights, send email, create event |
+| Resources | Read-only data for context | Application (programmatic) | File contents, DB schemas, API docs |
+| Prompts | Reusable templates for structured tasks | User (explicit invocation) | "Plan a vacation", "Draft an email" |
+
+**Tools** have a name, description, and JSON Schema input definition. The AI reads the description, decides when to use it, and calls it with the right parameters.
+
+**Resources** are passive data sources with unique URIs (like calendar://events/2024). They come as fixed URIs or dynamic templates with placeholders.
+
+**Prompts** require explicit user invocation (like a slash command). They define inputs and guide the AI through a structured workflow.
+
+6. # **Client Primitives**
+
+Sometimes the server needs something back from the client. Three mechanisms handle this:
+
+**Sampling** — The server needs AI reasoning but doesn't want to bundle its own model. It calls sampling/createMessage, the client's AI processes it and returns the result. The server stays model- agnostic.
+
+**Elicitation** — The server needs to ask the human user a question mid-workflow. "Delete 847 records — are you sure?" or "Deploy to staging or production?" Execution pauses until the user responds.
+
+**Logging** — The server sends structured log messages (debug, info, warning, error) back to the client. Fire-and-forget — no response expected.
+
+7. # **Lifecycle & Initialization**
+
+Every connection starts with a handshake:
+
+**Step 1** — Client sends an initialize request declaring its protocol version, capabilities, and identity.
+
+**Step 2** — Server responds with its own version, capabilities (tools, resources, notifications), and identity.
+
+**Step 3** — Client sends a notifications/initialized confirmation. Connection is live.
+
+**Step 4** — Client calls tools/list to discover available tools, then tools/call to execute them.
+
+All messages use JSON-RPC 2.0 format. Each request has an id field that matches it to its response.
+
+8. # **Operations (Create, Read, Update, Delete)**
+
+**Tool operations**
+
+| Method | Purpose |
+| :---- | :---- |
+| tools/list | Discover available tools with names, descriptions, and input schemas |
+| tools/call | Execute a tool with arguments and get the result |
+
+**Resource operations**
+
+| Method | Purpose |
+| :---- | :---- |
+| resources/list | List available direct resources |
+| resources/templates/list | Discover dynamic resource templates |
+| resources/read | Retrieve resource content by URI |
+| resources/subscribe | Watch a resource for changes |
+
+**Prompt operations**
+
+| Method | Purpose |
+| :---- | :---- |
+| prompts/list | Discover available prompt templates |
+| prompts/get | Retrieve a specific prompt with its arguments |
+
+9. # **Notifications**
+
+Servers can push real-time updates to clients without being asked. When a server's tool list changes, it sends a notifications/tools/list\_changed message. The client reacts by calling tools/list again to refresh.
+
+Key detail: notification messages have **no id field** — that's JSON-RPC's way of saying "this is one- way, no response needed." This keeps the system event-driven instead of requiring constant polling.
+
+10. # **Authentication**
+
+MCP's auth framework is built on OAuth 2.1. Authentication is optional — only needed when the server handles user-specific data.
+
+**Supported methods**
+
+| Method | How it works | When to use |
+| :---- | :---- | :---- |
+| OAuth 2.1 (recommended) | User logs in via browser, approves permissions, client gets a time-limited token. Requires PKCE. | Remote servers with user data |
+| Bearer Tokens | Access token in the HTTP Authorization header, validated per request. | Alongside OAuth 2.1 |
+| API Keys | Static secret key passed with each request. | Dev environments, server- to-server |
+| Custom Headers | Non-standard auth data in HTTP headers. | Proprietary auth systems |
+| Environment Credentials | Credentials from env vars on the local machine. | Local stdio servers only |
+
+**OAuth 2.1 flow**
+
+Client tries to access → server returns 401 with auth server URL → user logs in and approves permissions in browser → client receives time-limited access token → client includes token in all subsequent requests.
+
+11. # **Transport Layer**
+
+|  | Stdio | Streamable HTTP |
+| :---- | :---- | :---- |
+| When | Server on same machine | Server is remote (cloud, SaaS) |
+| How | stdin/stdout pipes between processes | HTTP POST \+ optional SSE streaming |
+| Speed | Microsecond latency, zero overhead | Normal network latency |
+| Auth | Not needed | OAuth 2.1, bearer tokens, API keys |
+| Example | Claude Code → local filesystem | Claude.ai → Gmail MCP server |
+
+|  |  |  |
+| :---- | :---- | :---- |
+
+The data layer messages are identical regardless of transport. Swap stdio for HTTP and the JSON- RPC content doesn't change.
+
+12. # **Version Control**
+
+MCP uses date-based versions in YYYY-MM-DD format. The current version is **2025-11-25**. The version only changes on backwards-incompatible (breaking) changes. Non-breaking improvements keep the same version.
+
+| Status | Meaning |
+| :---- | :---- |
+| Draft | Work in progress — don't build on it yet |
+| Current | Active, recommended version. May still get non-breaking updates. |
+| Final | Frozen forever. Historical record. |
+
+During initialization, client and server negotiate a compatible version. If no overlap exists, the connection terminates gracefully.
+
+13. # **MCP Registry**
+
+The MCP Registry is the official directory for publicly available MCP servers — like npm but for MCP server metadata. Server creators publish their server info, and clients/developers use the registry to discover what's available.
+
+**Link:** modelcontextprotocol.io/registry
+
+Key features: server discovery and search, namespace management via DNS/GitHub verification, REST API for programmatic access, standardized server.json metadata format, and trust/security through verified namespaces.
+
+14. # **SDKs & Developer Tools**
+
+| Tool | Purpose |
+| :---- | :---- |
+| MCP SDKs (Python, TypeScript) | Official libraries implementing the full protocol. Call session.list\_tools() instead of constructing raw JSON-RPC. |
+| MCP Inspector | Debugging tool for testing servers — like Postman for MCP. |
+| Reference Servers | Example implementations on GitHub showing best practices. |
+
